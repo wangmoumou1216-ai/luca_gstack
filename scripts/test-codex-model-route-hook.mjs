@@ -69,6 +69,9 @@ const env = {
   LUCA_CHILD_PROJECT_STORE_ROOT: childStore,
   LUCA_CHILD_PROJECT_TEST_CODEX_HOME: childCodexHome,
 };
+// Default-home fixtures must not inherit the launching app's provider home.
+// Nondefault-source rejection cases below set their own explicit CODEX_HOME.
+delete env.CODEX_HOME;
 let checks = 0;
 const profileFixtures = [];
 function run(payload, cwd = ROOT) {

@@ -277,6 +277,84 @@ run('Codex recovery rejects a context-like record before a different turn', () =
   });
 });
 
+// Sanitized ordering from the failed 2026-12-01 native rollout
+// 01a23572-b949-7f60-badf-da2289377d25, lines 8-14. The human source
+// is five records after injected context; image detail is now "original".
+function recoveryStartupRecords(nativeCandidate, detail = 'high', padding = 0) {
+  const boundary = nativeCandidate.boundary_id, session = nativeCandidate.session_id;
+  const prompt = promptText(nativeCandidate), path = '/tmp/clipboard-regression.png';
+  const source = sourceRecord({ prompt, boundary });
+  source.payload.content = [
+    { type: 'input_text', text: `<image name=[Image #1] path="${path}">` },
+    { type: 'input_image', detail, image_url: 'data:image/png;base64,aGVsbG8=' },
+    { type: 'input_text', text: '</image>' },
+    { type: 'input_text', text: prompt },
+  ];
+  const anchor = anchorRecord({ prompt, boundary, session });
+  anchor.payload.item.content.unshift({ type: 'local_image', path });
+  return [sessionMeta(session), sourceRecord({ prompt: 'injected context', boundary }),
+    { type: 'world_state', payload: {} },
+    { type: 'turn_context', payload: { turn_id: boundary } },
+    { type: 'event_msg', payload: { type: 'thread_settings_applied', thread_id: session, thread_settings: {} } },
+    { type: 'response_item', payload: { type: 'message', role: 'developer',
+      internal_chat_message_metadata_passthrough: { turn_id: boundary },
+      content: [{ type: 'input_text', text: 'hook context' }] } },
+    ...Array.from({ length: padding }, (_, index) => inertRecord(index)), source, anchor];
+}
+
+function recoveryCapture(nativeCandidate, records, name) {
+  const fixture = codexFixture(name, nativeCandidate, records);
+  return captureNativeEventFence({ sessionId: nativeCandidate.session_id,
+    harness: 'codex', cwd, codexHome: fixture.codexHome,
+    allowTestSourceRoot: true, recoveryCursor: null });
+}
+
+for (const [detail, padding] of [['high', 0], ['original', 0], ['original', 32]]) {
+  run(`Codex recovery actual startup ordering ${detail} +${padding}`, () => {
+    const c = candidate();
+    const records = recoveryStartupRecords(c, detail, padding);
+    const fence = recoveryCapture(c, records, `startup-${detail}-${padding}`);
+    assert.equal(fence.source_absent, false);
+    assert.equal(fence.cursor.record_index, records.length);
+  });
+}
+
+for (const [name, code, mutate] of [
+  ['cross-turn context', 'UNKNOWN_SCHEMA', rows => { rows[3].payload.turn_id = 'other-turn'; }],
+  ['cross-thread settings', 'UNKNOWN_SCHEMA', rows => { rows[4].payload.thread_id = randomUUID(); }],
+  ['cross-turn developer', 'UNKNOWN_SCHEMA', rows => {
+    rows[5].payload.internal_chat_message_metadata_passthrough.turn_id = 'other-turn';
+  }],
+  ['cross-turn telemetry', 'UNKNOWN_SCHEMA', rows => { rows[6].payload.turn_id = 'other-turn'; }],
+  ['cross-thread telemetry', 'UNKNOWN_SCHEMA', rows => { rows[6].payload.thread_id = randomUUID(); }],
+  ['conflicting developer turns', 'UNKNOWN_SCHEMA', rows => {
+    rows[5].payload.turn_id = rows[3].payload.turn_id;
+    rows[5].payload.internal_chat_message_metadata_passthrough.turn_id = 'other-turn';
+  }],
+  ['conflicting context turns', 'UNKNOWN_SCHEMA', rows => {
+    rows[3].payload.internal_chat_message_metadata_passthrough = { turn_id: 'other-turn' };
+  }],
+  ['conflicting injection turns', 'UNKNOWN_SCHEMA', rows => { rows[1].payload.turn_id = 'other-turn'; }],
+  ['conflicting human turns', 'UNKNOWN_SCHEMA', rows => { rows.at(-2).payload.turn_id = 'other-turn'; }],
+  ['cross-turn human', 'UNKNOWN_SCHEMA', rows => {
+    rows.at(-2).payload.internal_chat_message_metadata_passthrough.turn_id = 'other-turn';
+  }],
+  ['missing turn context', 'UNKNOWN_SCHEMA', rows => { rows.splice(3, 1); }],
+  ['unknown intervening event', 'UNKNOWN_SCHEMA', rows => { rows[4].payload.type = 'future_event'; }],
+  ['intervening assistant', 'UNKNOWN_SCHEMA', rows => { rows[5].payload.role = 'assistant'; }],
+  ['missing human anchor', 'UNKNOWN_SCHEMA', rows => { rows.pop(); }],
+  ['forged anchor text', 'MISMATCH', rows => { rows.at(-1).payload.item.content.at(-1).text = 'forged'; }],
+  ['forged anchor thread', 'MISMATCH', rows => { rows.at(-1).payload.thread_id = randomUUID(); }],
+  ['forged anchor turn', 'MISMATCH', rows => { rows.at(-1).payload.turn_id = 'other-turn'; }],
+  ['unknown image detail', 'UNKNOWN_SCHEMA', rows => { rows.at(-2).payload.content[1].detail = 'future'; }],
+  ['forged session origin', 'PROVENANCE_MISMATCH', rows => { rows[0].payload.thread_source = 'agent'; }],
+]) run(`Codex recovery startup rejects ${name}`, () => {
+  const c = candidate();
+  const records = recoveryStartupRecords(c, 'original', 8);
+  mutate(records);
+  expectReject(`startup ${name}`, code, () => recoveryCapture(c, records, `startup-negative-${name.replaceAll(' ', '-')}`));
+});
+
 run('Codex recovery validates a distance-2 human UserMessage anchor', () => {
   const valid = candidate({ prompt: '真实用户消息' });
   const validPrompt = promptText(valid);

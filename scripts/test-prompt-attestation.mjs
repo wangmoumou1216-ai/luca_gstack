@@ -719,8 +719,31 @@ lifecycleCheck('Codex direct image source and image anchor do not lock Project G
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
 
+for (const kind of ['clipboard', 'direct']) {
+  lifecycleCheck(`Codex ${kind} original image detail survives pre-tool, Stop and next turn`, () => {
+    const fx = makeLifecycleFixture(`original-image-${kind}`);
+    try {
+      const prompt = 'inspect original image';
+      queueLifecycle(fx, prompt);
+      const originalDetail = source => {
+        for (const part of source) if (part.type === 'input_image') part.detail = 'original';
+      };
+      const id = kind === 'clipboard' ? imagePair(fx, prompt, 1, originalDetail)
+        : directImagePair(fx, prompt, originalDetail);
+      assert.equal(observeLifecycle(fx).event.native_id, id);
+      assistantWitness(fx, 'done');
+      assert.equal(observeLifecycle(fx, 'stop', 'done').event.native_id, id);
+      queueLifecycle(fx, 'next human');
+      const next = nativePair(fx, 'next human');
+      assert.equal(observeLifecycle(fx).event.native_id, next.sourceId);
+    } finally { rmSync(fx.root, { recursive: true, force: true }); }
+  });
+}
+
 for (const [name, mutate, code] of [
   ['different image bytes', (_s, a) => { a[1].image_url = 'data:image/png;base64,d29ybGQ='; }, 'MISMATCH'],
+  ['original different image bytes', (s, a) => { s[1].detail = 'original'; a[1].image_url = 'data:image/png;base64,d29ybGQ='; }, 'MISMATCH'],
+  ['unsupported detail', s => { s[1].detail = 'future'; }, 'UNKNOWN_SCHEMA'],
   ['unknown image URL', (_s, a) => { a[1].image_url = 'https://example.com/image.png'; }, 'UNKNOWN_SCHEMA'],
   ['missing anchor image', (_s, a) => { a.pop(); }, 'MISMATCH'],
 ]) lifecycleCheck(`Codex direct image rejects ${name} without advancing queue`, () => {

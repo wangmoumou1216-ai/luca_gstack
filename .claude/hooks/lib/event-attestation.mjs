@@ -396,7 +396,7 @@ function codexUserContent(content, anchor) {
       continue;
     }
     if (!anchor && part?.type === 'input_image') {
-      if (part.detail !== 'high') fail('UNKNOWN_SCHEMA', 'Codex direct image detail is unsupported');
+      if (!['high', 'original'].includes(part.detail)) fail('UNKNOWN_SCHEMA', 'Codex direct image detail is unsupported');
       const digest = codexImageDataUrl(part.image_url);
       imageOrder.push(`direct:${digest}`);
       continue;
@@ -409,7 +409,7 @@ function codexUserContent(content, anchor) {
       const image = content[index + 1], close = content[index + 2];
       if (!match || match[1] !== String(paths.length + 1) || !isAbsolute(match[2])
           || close?.type !== 'input_text' || close.text !== '</image>'
-          || image.detail !== 'high' || typeof image.image_url !== 'string') {
+          || !['high', 'original'].includes(image.detail) || typeof image.image_url !== 'string') {
         fail('UNKNOWN_SCHEMA', 'Codex image envelope is invalid');
       }
       codexImageDataUrl(image.image_url);
@@ -627,24 +627,36 @@ function codexRecordIsUnanchoredContext(records, sourceIndex) {
   const payload = record.value.payload;
   const boundary = payload.internal_chat_message_metadata_passthrough?.turn_id;
   if (!/^msg_[\w-]+$/.test(String(payload.id || '')) || typeof boundary !== 'string' || !boundary) return false;
+  if (payload.turn_id != null && payload.turn_id !== boundary) return false;
   let sawTurnContext = false;
-  for (let distance = 1; distance <= 4; distance += 1) {
-    const next = records[sourceIndex + distance];
-    if (!next) return false;
+  // Bound by the next native user/anchor, not an event count: Codex can
+  // insert settings and hook context before publishing the human source.
+  for (let index = sourceIndex + 1; index < records.length; index += 1) {
+    const next = records[index];
+    const nextPayload = next.value?.payload;
+    const nextBoundary = nextPayload?.turn_id
+      ?? nextPayload?.internal_chat_message_metadata_passthrough?.turn_id;
+    if ([nextPayload?.turn_id, nextPayload?.internal_chat_message_metadata_passthrough?.turn_id]
+      .some(turn => turn != null && turn !== boundary)
+        || (nextPayload?.thread_id != null
+          && nextPayload.thread_id !== records[0]?.value?.payload?.id)) return false;
     if (isCodexUserRecord(next)) {
       return sawTurnContext
-        && next.value.payload.internal_chat_message_metadata_passthrough?.turn_id === boundary;
+        && nextPayload.internal_chat_message_metadata_passthrough?.turn_id === boundary;
     }
-    const nextPayload = next.value?.payload;
-    if (next.value?.type === 'turn_context' && nextPayload?.turn_id === boundary) {
+    if (next.value?.type === 'turn_context' && nextBoundary === boundary) {
       sawTurnContext = true;
       continue;
     }
-    if (next.value?.type === 'event_msg' && nextPayload?.type === 'item_completed'
-        && nextPayload?.item?.type === 'UserMessage') {
-      // An anchored distance-2 human record must be checked by codexAnchor.
-      return false;
-    }
+    // Only observed context/telemetry shapes may intervene. In particular,
+    // never cross a completed UserMessage, assistant/tool work, or unknown event.
+    if (next.value?.type === 'world_state') continue;
+    if (next.value?.type === 'event_msg' && nextPayload?.type === 'token_count') continue;
+    if (next.value?.type === 'event_msg' && nextPayload?.type === 'thread_settings_applied'
+        && nextPayload.thread_id === records[0]?.value?.payload?.id) continue;
+    if (next.value?.type === 'response_item' && nextPayload?.type === 'message'
+        && nextPayload.role === 'developer' && nextBoundary === boundary) continue;
+    return false;
   }
   return false;
 }
